@@ -54,6 +54,7 @@ Two loss modes:
 - Conditional logic ("if X is set, then Y") requires an actual conditional in code.
 - Behavioral requirements ("filters by category") require working logic, not just UI.
 - 4+ criteria almost always span 2+ files. Stopping early is wrong.
+- Before stopping, walk through every criterion. If any is unaddressed, implement it.
 
 ## Ambiguity Resolution
 

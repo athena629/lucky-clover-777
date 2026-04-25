@@ -28,6 +28,22 @@ function countAcceptanceCriteria(taskText: string): number {
 	return bullets ? bullets.length : 0;
 }
 
+function extractAcceptanceCriteria(taskText: string): string[] {
+	const section = taskText.match(
+		/(?:acceptance\s+criteria|requirements|tasks?|todo):?\s*\n([\s\S]*?)(?:\n\n|\n(?=[A-Z])|\n(?=##)|$)/i,
+	);
+	const body = section ? section[1] : taskText;
+	const lines = body.split("\n");
+	const criteria: string[] = [];
+	for (const line of lines) {
+		const m = line.match(/^\s*(?:[-*•+]|\d+[.)])\s+(.+)/);
+		if (m && m[1].trim().length > 5) {
+			criteria.push(m[1].trim());
+		}
+	}
+	return criteria.slice(0, 25);
+}
+
 function extractNamedFiles(taskText: string): string[] {
 	const matches = taskText.match(/`([^`]+\.[a-zA-Z0-9]{1,6})`/g) || [];
 	return [...new Set(matches.map(f => f.replace(/`/g, '').trim()))];
@@ -107,7 +123,7 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 			.filter(k => k.length >= 3 && k.length <= 80)
 			.filter(k => !/["']/.test(k))
 			.filter(k => !STOP_WORDS.has(k.toLowerCase()))
-			.slice(0, 20);
+			.slice(0, 30);
 		if (filtered.length === 0 && paths.size === 0) return "";
 
 		const fileHits = new Map<string, Set<string>>();
@@ -117,7 +133,7 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 			try {
 				const escaped = shellEscape(kw);
 				const result = execSync(
-					`grep -rlF "${escaped}" ${includeGlobs} . 2>/dev/null | grep -v node_modules | grep -v '/\\.git/' | grep -v '/dist/' | grep -v '/build/' | grep -v '/out/' | grep -v '/\\.next/' | grep -v '/target/' | head -12`,
+					`grep -rlF "${escaped}" ${includeGlobs} . 2>/dev/null | grep -v node_modules | grep -v '/\\.git/' | grep -v '/dist/' | grep -v '/build/' | grep -v '/out/' | grep -v '/\\.next/' | grep -v '/target/' | head -20`,
 					{ cwd, timeout: 3000, encoding: "utf-8", maxBuffer: 2 * 1024 * 1024 },
 				).trim();
 				if (result) {
@@ -136,7 +152,7 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 			if (kw.includes("/") || kw.includes(" ") || kw.length > 40) continue;
 			try {
 				const nameResult = execSync(
-					`find . -type f -iname "*${shellEscape(kw)}*" -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/dist/*" -not -path "*/build/*" -not -path "*/.next/*" | head -10`,
+					`find . -type f -iname "*${shellEscape(kw)}*" -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/dist/*" -not -path "*/build/*" -not -path "*/.next/*" | head -15`,
 					{ cwd, timeout: 2000, encoding: "utf-8", maxBuffer: 1024 * 1024 },
 				).trim();
 				if (nameResult) {
@@ -162,12 +178,13 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 
 		if (fileHits.size === 0 && literalPaths.length === 0) return "";
 
-		const sorted = [...fileHits.entries()].sort((a, b) => b[1].size - a[1].size).slice(0, 15);
+		const sorted = [...fileHits.entries()].sort((a, b) => b[1].size - a[1].size).slice(0, 25);
 		const sections: string[] = [];
 
 		sections.push(
 			"DISCOVERY ORDER: (1) Run grep/rg (or bash `grep -r`) for exact phrases from the task and acceptance bullets before shallow `find`/directory listing. (2) Prefer the path that appears for multiple phrases, breaking ties in favor of explicitly named files. (3) Use find/ls only for gaps.",
 		);
+		sections.push("READ BEFORE EDIT: Always read the FULL target file (not just a snippet) before editing. This prevents wrong anchors, missed patterns, and incomplete understanding of the file's existing logic.");
 
 		if (literalPaths.length > 0) {
 			sections.push("FILES EXPLICITLY NAMED IN THE TASK (highest priority — start here):");
@@ -206,18 +223,29 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 			}
 		}
 
-		const topFile = literalPaths[0] || sorted[0]?.[0];
-		if (topFile) {
-			const style = detectFileStyle(cwd, topFile);
-			if (style) {
-				sections.push(`\nDETECTED STYLE of ${topFile}: ${style}`);
-				sections.push("Your edits MUST match this style character-for-character.");
-			}
+		const styleFiles = new Set<string>();
+		for (const p of literalPaths.slice(0, 3)) styleFiles.add(p);
+		for (const [f] of sorted.slice(0, 3)) styleFiles.add(f);
+		const styleEntries: string[] = [];
+		for (const file of [...styleFiles].slice(0, 3)) {
+			const style = detectFileStyle(cwd, file);
+			if (style) styleEntries.push(`- ${file}: ${style}`);
+		}
+		if (styleEntries.length > 0) {
+			sections.push(`\nDETECTED STYLES (your edits MUST match each file's style character-for-character):`);
+			for (const e of styleEntries) sections.push(e);
 		}
 
 		const criteriaCount = countAcceptanceCriteria(taskText);
+		const criteriaList = extractAcceptanceCriteria(taskText);
 		if (criteriaCount > 0) {
 			sections.push(`\nThis task has ${criteriaCount} acceptance criteria.`);
+			if (criteriaList.length > 0) {
+				sections.push("ACCEPTANCE CHECKLIST (implement every item — missing any criterion scores worse than extra lines):");
+				for (let i = 0; i < criteriaList.length; i++) {
+					sections.push(`  ${i + 1}. ${criteriaList[i]}`);
+				}
+			}
 			const topMatches = sorted.length > 0 ? sorted[0][1].size : 0;
 			const secondMatches = sorted.length > 1 ? sorted[1][1].size : 0;
 			const concentrated =
@@ -241,6 +269,39 @@ function buildTaskDiscoverySection(taskText: string, cwd: string): string {
 			sections.push(`\nFiles named in the task text: ${namedFiles.map(f => `\`${f}\``).join(", ")}.`);
 			sections.push("Named files are highest-priority signals: inspect first, then edit only when acceptance criteria or required wiring map to them.");
 		}
+		if (criteriaCount >= 4 && namedFiles.length >= 3) {
+			sections.push(`\nWARNING: This task has ${criteriaCount} criteria and names ${namedFiles.length} files. You MUST edit at least ${namedFiles.length} files. Do NOT stop after editing fewer.`);
+		} else if (criteriaCount >= 4) {
+			const uniqueHitFiles = sorted.filter(([, kws]) => kws.size >= 2).length;
+			if (uniqueHitFiles >= 3) {
+				sections.push(`\nWARNING: This task has ${criteriaCount} criteria and ${uniqueHitFiles} files match multiple task keywords. Ensure you edit all required files before stopping.`);
+			}
+		}
+
+		const topTargets = new Set<string>();
+		for (const p of literalPaths.slice(0, 3)) topTargets.add(p);
+		for (const [f] of sorted.slice(0, 3)) topTargets.add(f);
+		const siblingInfo: string[] = [];
+		const seenDirs = new Set<string>();
+		for (const file of [...topTargets].slice(0, 3)) {
+			const dir = file.replace(/\/[^/]+$/, "") || ".";
+			if (seenDirs.has(dir)) continue;
+			seenDirs.add(dir);
+			try {
+				const siblings = execSync(
+					`ls -1 "${shellEscape(dir)}" 2>/dev/null | head -20`,
+					{ cwd, timeout: 1500, encoding: "utf-8", maxBuffer: 512 * 1024 },
+				).trim();
+				if (siblings) {
+					siblingInfo.push(`${dir}/: ${siblings.split("\n").join(", ")}`);
+				}
+			} catch {}
+		}
+		if (siblingInfo.length > 0) {
+			sections.push("\nSIBLING FILES (check these directories for related files that may need changes):");
+			for (const s of siblingInfo) sections.push(`  ${s}`);
+		}
+
 		sections.push("Priority ladder for target selection: (1) explicit acceptance-criteria signal, (2) named file signal, (3) nearest sibling logic/wiring signal.");
 		sections.push("Literality: when several edits would satisfy the task, prefer the most boring continuation of nearby code (same patterns, naming, and ordering as neighbors).");
 
